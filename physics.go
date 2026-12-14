@@ -21,6 +21,11 @@ const (
 	// on the bare zero-point integral. The renormalized Casimir energy
 	// does not depend on it.
 	omegaPAu = 1.37e16
+
+	// contactGap is the smallest wall-to-pillar gap kept in the rough-wall
+	// average. Closer approaches are left out of the tunnel rate. They are
+	// not a conductance.
+	contactGap = 0.25e-9
 )
 
 // CasimirEnergyPerArea is the T=0 perfect-metal result, E/A = −π²ℏc/(720 a³).
@@ -73,8 +78,8 @@ func kappa(phi float64) float64 {
 	return math.Sqrt(2*mEle*phi) / hbar
 }
 
-// tunnelRate is the one-way attempt rate through a rectangular barrier.
-// nu is the attempt frequency. A  barrier of tens of nanometres underflows
+// tunnelRate is the one-way attempt rate through a flat rectangular barrier.
+// nu is the attempt frequency. A barrier of tens of nanometres underflows
 // to zero, which is the physical result.
 func tunnelRate(nu, kappa, barrier float64) float64 {
 	exponent := -2 * kappa * barrier
@@ -82,6 +87,55 @@ func tunnelRate(nu, kappa, barrier float64) float64 {
 		return 0
 	}
 	return nu * math.Exp(exponent)
+}
+
+// roughTunnel averages the WKB rate over a Gaussian wall height of rms sigma.
+// The mean plane stays at barrier, so high spots are thinner barriers and
+// dominate the average. Heights that would leave a gap below contactGap are
+// omitted. sigma <= 0 is the flat wall.
+func roughTunnel(nu, kappa, barrier, sigma float64) float64 {
+	if sigma <= 0 {
+		return tunnelRate(nu, kappa, barrier)
+	}
+	hMax := barrier - contactGap
+	if hMax <= 0 {
+		return 0
+	}
+	// ∫_{h<hMax} ρ(h) exp(−2κ(b−h)) dh
+	// = exp(−2κb + 2 κ²σ²) Φ((hMax − 2κσ²)/σ)
+	z := (hMax - 2*kappa*sigma*sigma) / sigma
+	logT := -2*kappa*barrier + 2*kappa*kappa*sigma*sigma + logNormCDF(z)
+	// No open patch transmits better than a gap of contactGap.
+	if maxLog := -2 * kappa * contactGap; logT > maxLog {
+		logT = maxLog
+	}
+	if logT <= -700 {
+		return 0
+	}
+	return nu * math.Exp(logT)
+}
+
+// logNormCDF is log Φ(z) for the standard normal. The tails use the
+// Mills-ratio asymptotic so a 10σ asperity does not underflow to zero
+// before the tunnel exponent is added.
+func logNormCDF(z float64) float64 {
+	if z > 8 {
+		return 0
+	}
+	if z < -8 {
+		az := -z
+		logP := -0.5*z*z - 0.5*math.Log(2*math.Pi) - math.Log(az)
+		// Next term of Φ ~ φ/|z| (1 − 1/z²).
+		if az*az > 1 {
+			logP += math.Log(1 - 1/(z*z))
+		}
+		return logP
+	}
+	p := 0.5 * math.Erfc(-z/math.Sqrt2)
+	if p == 0 {
+		return math.Inf(-1)
+	}
+	return math.Log(p)
 }
 
 // bareEnergyDensity integrates (ℏω/2) ω²/(π² c³) up to a plasma cutoff.
@@ -131,7 +185,7 @@ func (j Junction) openCircuitVoltage(T float64) float64 {
 //
 // so Γ_wp/Γ_pw = α exp(−eV/kT). At α = 1 this is detailed balance.
 func (j Junction) Current(v, T float64) float64 {
-	if j.Gamma == 0 || j.Alpha <= 0 {
+	if j.Gamma == 0 || j.Alpha <= 0 || T <= 0 {
 		return 0
 	}
 	beta := e / (kB * T)
@@ -140,12 +194,14 @@ func (j Junction) Current(v, T float64) float64 {
 	return 2 * e * j.Gamma * sinh(x)
 }
 
-// Conductance is |dI/dV| at the open-circuit point, e²Γ/kT.
+// Conductance is |dI/dV| of the tunnel current at zero bias.
 func (j Junction) Conductance(T float64) float64 {
-	if j.Gamma == 0 {
+	if j.Gamma == 0 || j.Alpha <= 0 || T <= 0 {
 		return 0
 	}
-	return e * e * j.Gamma / (kB * T)
+	beta := e / (kB * T)
+	x := 0.5 * math.Log(j.Alpha) // slope of the tunnel current at v = 0
+	return beta * e * j.Gamma * math.Cosh(clamp(x, 40))
 }
 
 func sinh(x float64) float64 {

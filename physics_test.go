@@ -26,6 +26,63 @@ func TestCasimirPrefactor(t *testing.T) {
 	}
 }
 
+func TestRoughWall(t *testing.T) {
+	k := kappa(phiAu)
+	nu := 1e14
+	flat := roughTunnel(nu, k, 50e-9, 0)
+	if flat != 0 {
+		t.Fatalf("flat 50 nm rate %g", flat)
+	}
+	if flat != tunnelRate(nu, k, 50e-9) {
+		t.Fatal("zero roughness must match the flat wall")
+	}
+	// A small rms on a 1 nm gap multiplies the rate by exp(2 κ² σ²).
+	const sig = 0.05e-9
+	boost := math.Exp(2 * k * k * sig * sig)
+	rough := roughTunnel(nu, k, 1e-9, sig)
+	want := tunnelRate(nu, k, 1e-9) * boost
+	if rel := math.Abs(rough-want) / want; rel > 1e-6 {
+		t.Fatalf("small-roughness rate %g want %g rel %g", rough, want, rel)
+	}
+	// High spots on a 50 nm wall make tunneling possible.
+	rate := roughTunnel(nu, k, 50e-9, 10e-9)
+	if rate <= 0 {
+		t.Fatalf("10 nm roughness rate %g", rate)
+	}
+	if rate <= tunnelRate(nu, k, 1e-9)*1e-6 {
+		t.Fatalf("rough 50 nm rate %g is not set by the high spots", rate)
+	}
+}
+
+func TestRoughTunnelIntegral(t *testing.T) {
+	k := kappa(phiAu)
+	const (
+		nu  = 1e12
+		b   = 2e-9
+		sig = 0.3e-9
+	)
+	got := roughTunnel(nu, k, b, sig)
+	// Trapezoid over the Gaussian, cut off at the contact gap.
+	hMax := b - contactGap
+	n := 4000
+	lo := -6 * sig
+	h := (hMax - lo) / float64(n)
+	var sum float64
+	for i := 0; i <= n; i++ {
+		x := lo + float64(i)*h
+		rho := math.Exp(-x*x/(2*sig*sig)) / (sig * math.Sqrt(2*math.Pi))
+		w := rho * math.Exp(-2*k*(b-x))
+		if i == 0 || i == n {
+			w *= 0.5
+		}
+		sum += w
+	}
+	sum *= h * nu
+	if rel := math.Abs(got-sum) / sum; rel > 1e-3 {
+		t.Fatalf("rough rate %g integral %g rel %g", got, sum, rel)
+	}
+}
+
 func TestKappaScale(t *testing.T) {
 	// √(2 m φ) / ℏ for φ = 5.1 eV is about 11.57 nm⁻¹.
 	k := kappa(phiAu) * 1e-9

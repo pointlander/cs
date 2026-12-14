@@ -14,9 +14,11 @@
 //
 // Devices are chained by wiring the two walls of one device to the pillars
 // of the next, so the device voltages add and the same current passes
-// through every device. The plates being fixed, the Casimir force does no
-// work. This program integrates that series string under two closures of
-// the tunnel rates and keeps an energy ledger for each.
+// through every device. The walls are rough: the tunnel rate is the
+// average of the WKB factor over a Gaussian height. Peaks closer than the
+// contact gap are left out of that average. The plates being fixed, the
+// Casimir force does no work. This program integrates that series string
+// under two closures of the tunnel rates and keeps an energy ledger for each.
 package main
 
 import (
@@ -35,6 +37,7 @@ func main() {
 	pitch := flag.Float64("pitch", 200e-9, "pillar pitch")
 	chip := flag.Float64("chip", 5e-3, "chip side length")
 	alpha := flag.Float64("alpha", 0, "rate ratio α; 0 derives it from the vacuum spectrum")
+	roughness := flag.Float64("roughness", 10e-9, "rms roughness of the walls; 0 is a flat wall")
 	duration := flag.Float64("time", 0, "transient length in seconds; 0 picks a few RC times")
 	flag.Parse()
 
@@ -46,8 +49,8 @@ func main() {
 	if b == 0 {
 		b = *gap / 2
 	}
-	if b <= 0 {
-		fmt.Fprintln(os.Stderr, "barrier must be positive")
+	if b <= 0 || *roughness < 0 {
+		fmt.Fprintln(os.Stderr, "barrier must be positive and roughness must be non-negative")
 		os.Exit(1)
 	}
 
@@ -56,8 +59,9 @@ func main() {
 	k := kappa(phiAu)
 	nu := phiAu / (2 * math.Pi * hbar) // attempt frequency φ/h
 	// Two walls, one pillar: the walls are the same node, so the two
-	// barriers are in parallel.
-	gammaOne := 2 * tunnelRate(nu, k, b)
+	// barriers are in parallel. Each wall is rough.
+	rate := roughTunnel(nu, k, b, *roughness)
+	gammaOne := 2 * rate
 	gammaChip := nPillar * gammaOne
 	cOne := 2 * eps0 * *side * *side / b
 	cChip := nPillar * cOne
@@ -69,14 +73,14 @@ func main() {
 
 	fmt.Println("Chained Casimir cavity")
 	fmt.Println("geometry from casimir.inc: fixed plates, pillars on the midplane,")
-	fmt.Println("walls of one device wired to the pillars of the next.")
+	fmt.Println("rough walls, walls of one device wired to the pillars of the next.")
 	fmt.Println()
 
 	reportCavity(*gap, area)
 	fmt.Println()
 	reportSpectrum(*gap, ratio, *alpha > 0)
 	fmt.Println()
-	reportTunnel(b, k, nu, gammaOne, nPillar, gammaChip)
+	reportTunnel(b, *roughness, k, nu, gammaOne, nPillar, gammaChip)
 
 	layer := func(a float64) Chain {
 		return Chain{
@@ -95,17 +99,16 @@ func main() {
 	fmt.Printf("Chain at the stated barrier, b = %s\n", metres(b))
 	runBoth(layer, ratio, *duration, stored)
 
-	// A 50 nm vacuum gap does not tunnel. Repeat the same chip with a 1 nm
-	// barrier, which is the distance at which a gold work function still
-	// passes an electron, so the chain dynamics are visible.
+	// A flat 50 nm gap does not tunnel. If the rough wall is still closed,
+	// repeat the string at 1 nm, where a gold work function passes an electron.
 	const tunneling = 1e-9
-	if b > 2*tunneling {
-		g1 := 2 * tunnelRate(nu, k, tunneling)
+	if gammaChip == 0 && b > 2*tunneling {
+		r1 := roughTunnel(nu, k, tunneling, *roughness)
 		c1 := 2 * eps0 * *side * *side / tunneling
-		short := func(a float64) Chain {
+		near := func(a float64) Chain {
 			return Chain{
 				Junction: Junction{
-					Gamma: nPillar * g1,
+					Gamma: nPillar * 2 * r1,
 					Alpha: a,
 					C:     nPillar * c1,
 				},
@@ -116,11 +119,11 @@ func main() {
 		fmt.Println()
 		fmt.Println("Same series string with the barrier shortened to 1.000 nm.")
 		fmt.Println("This is not the published midplane gap. It is the distance at which tunneling exists.")
-		runBoth(short, ratio, *duration, stored)
+		runBoth(near, ratio, *duration, stored)
 	}
 
 	fmt.Println()
-	reportSpec(area, *gap, *temp, nPillar, nu, k, cOne)
+	reportSpec(area, *gap, *temp, nPillar, nu, k, gammaChip)
 }
 
 func runBoth(layer func(float64) Chain, alpha, duration, stored float64) {
@@ -167,15 +170,16 @@ func reportSpectrum(a, ratio float64, forced bool) {
 	fmt.Println("  atoll assumption: the walls are stimulated by u_out, the pillars by u_in.")
 }
 
-func reportTunnel(b, k, nu, gammaOne, nPillar, gammaChip float64) {
+func reportTunnel(b, sigma, k, nu, gammaOne, nPillar, gammaChip float64) {
+	smooth := 2 * tunnelRate(nu, k, b)
 	fmt.Printf("Tunneling  barrier b = %s   κ = %s /nm   attempt ν = φ/h = %s Hz\n",
 		metres(b), sci(k*1e-9), sci(nu))
+	fmt.Printf("  wall roughness            %s rms\n", metres(sigma))
 	fmt.Printf("  pillars on the chip       %s\n", sci(nPillar))
-	fmt.Printf("  one-way rate per pillar   %s /s   (both walls)\n", sci(gammaOne))
-	fmt.Printf("  one-way rate, whole chip  %s /s\n", sci(gammaChip))
-	fmt.Printf("  one-way chip current      %s\n", amps(e*gammaChip))
-	fmt.Println("  A midplane pillar in a 100 nm cavity sits 50 nm from each wall.")
-	fmt.Println("  exp(−2κb) at 50 nm is numerically zero. STM-scale gaps are ~1 nm.")
+	fmt.Printf("  flat-wall rate per pillar %s /s   (both walls)\n", sci(smooth))
+	fmt.Printf("  rough-wall rate per pillar %s /s\n", sci(gammaOne))
+	fmt.Printf("  rough-wall chip current   %s   (one way, before the load)\n", amps(e*gammaChip))
+	fmt.Printf("  gaps below %s are left out of the average\n", metres(contactGap))
 }
 
 func runChain(c *Chain, duration, stored float64) {
@@ -183,14 +187,14 @@ func runChain(c *Chain, duration, stored float64) {
 	g := c.Conductance(c.T)
 	voc := c.openCircuitVoltage(c.T)
 	fmt.Printf("  %d devices in series, walls of each tied to the pillars of the next\n", n)
-	fmt.Printf("  α = %s   V_oc per device = %s   open-circuit stack = %s\n",
+	fmt.Printf("  α = %s   V_oc per device = %s   stack = %s\n",
 		sci(c.Alpha), volts(voc), volts(float64(n)*voc))
 	if c.Gamma == 0 {
 		fmt.Println("  no tunnel current at this barrier. The stack sits at 0 V and delivers 0 W.")
 		fmt.Println("  The Casimir energy stays in the cavities because the plates cannot move.")
 		return
 	}
-	fmt.Printf("  device C = %s   device tunnel G = %s\n", farads(c.C), siemens(g))
+	fmt.Printf("  device C = %s   device G = %s\n", farads(c.C), siemens(g))
 
 	// Open circuit: every device sits at V_oc, and the stack is N times that.
 	open := *c
@@ -290,7 +294,7 @@ func printChain(c Chain) {
 
 // reportSpec scales the published 1.5 V, 25 µA MicroSparc point against
 // the cavity energy and against detailed balance.
-func reportSpec(area, gap, T, nPillar, nu, k, cOne float64) {
+func reportSpec(area, gap, T, nPillar, nu, k, gammaChip float64) {
 	const (
 		vSpec = 1.5
 		iSpec = 25e-6
@@ -321,9 +325,12 @@ func reportSpec(area, gap, T, nPillar, nu, k, cOne float64) {
 	if vCell > 0 {
 		nSeries := vSpec / vCell
 		fmt.Printf("  series devices of spectral α for 1.5 V   %s\n", sci(nSeries))
-		fmt.Println("  The series current is one device's tunnel current, which is zero at a 50 nm barrier.")
+		if gammaChip == 0 {
+			fmt.Println("  The series current is one device's tunnel current, which is zero at this barrier.")
+		} else {
+			fmt.Printf("  The series current stays one device's rough-wall tunnel current, %s one way.\n", amps(e*gammaChip))
+		}
 	}
-	_ = cOne
 }
 
 func sci(x float64) string {

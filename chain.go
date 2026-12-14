@@ -92,8 +92,11 @@ func (c *Chain) jacobian(v []float64) [][]float64 {
 	}
 	for i := 0; i < n; i++ {
 		j[i] = make([]float64, n)
-		x := 0.5 * beta * (voc - v[i])
-		dI := -beta * e * c.Gamma * math.Cosh(clamp(x, 40))
+		dI := 0.0
+		if c.Gamma != 0 && c.Alpha > 0 {
+			x := 0.5 * beta * (voc - v[i])
+			dI -= beta * e * c.Gamma * math.Cosh(clamp(x, 40))
+		}
 		for k := 0; k < n; k++ {
 			j[i][k] = -share
 		}

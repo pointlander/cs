@@ -12,9 +12,11 @@
 // often than they tunnel back, because the cavity excludes vacuum modes.
 // A load between the two terminals would then carry a continuous current.
 //
-// The plates being fixed, the Casimir force does no work. This program
-// integrates the pillar chain under two closures of the tunnel rates and
-// keeps an energy ledger for each.
+// Devices are chained by wiring the two walls of one device to the pillars
+// of the next, so the device voltages add and the same current passes
+// through every device. The plates being fixed, the Casimir force does no
+// work. This program integrates that series string under two closures of
+// the tunnel rates and keeps an energy ledger for each.
 package main
 
 import (
@@ -28,7 +30,7 @@ func main() {
 	gap := flag.Float64("gap", 100e-9, "plate separation of the Casimir cavity")
 	barrier := flag.Float64("barrier", 0, "wall-to-pillar tunnel gap; 0 means gap/2, the midplane")
 	temp := flag.Float64("temp", 300, "temperature in kelvin")
-	segments := flag.Int("segments", 8, "pillar-chain segments")
+	devices := flag.Int("devices", 8, "devices in series; walls of each tie to the pillars of the next")
 	side := flag.Float64("side", 50e-9, "pillar cross-section side")
 	pitch := flag.Float64("pitch", 200e-9, "pillar pitch")
 	chip := flag.Float64("chip", 5e-3, "chip side length")
@@ -36,8 +38,8 @@ func main() {
 	duration := flag.Float64("time", 0, "transient length in seconds; 0 picks a few RC times")
 	flag.Parse()
 
-	if *gap <= 0 || *temp <= 0 || *segments < 1 || *side <= 0 || *pitch <= 0 || *chip <= 0 {
-		fmt.Fprintln(os.Stderr, "gap, temp, segments, side, pitch and chip must be positive")
+	if *gap <= 0 || *temp <= 0 || *devices < 1 || *side <= 0 || *pitch <= 0 || *chip <= 0 {
+		fmt.Fprintln(os.Stderr, "gap, temp, devices, side, pitch and chip must be positive")
 		os.Exit(1)
 	}
 	b := *barrier
@@ -66,8 +68,8 @@ func main() {
 	}
 
 	fmt.Println("Chained Casimir cavity")
-	fmt.Println("geometry from casimir.inc: fixed plates, pillar line on the midplane,")
-	fmt.Println("walls on one terminal, pillars on the other, load between them.")
+	fmt.Println("geometry from casimir.inc: fixed plates, pillars on the midplane,")
+	fmt.Println("walls of one device wired to the pillars of the next.")
 	fmt.Println()
 
 	reportCavity(*gap, area)
@@ -79,12 +81,12 @@ func main() {
 	layer := func(a float64) Chain {
 		return Chain{
 			Junction: Junction{
-				Gamma: gammaChip / float64(*segments),
+				Gamma: gammaChip,
 				Alpha: a,
-				C:     cChip / float64(*segments),
+				C:     cChip,
 			},
-			Segments: *segments,
-			T:        *temp,
+			Devices: *devices,
+			T:       *temp,
 		}
 	}
 
@@ -103,16 +105,16 @@ func main() {
 		short := func(a float64) Chain {
 			return Chain{
 				Junction: Junction{
-					Gamma: nPillar * g1 / float64(*segments),
+					Gamma: nPillar * g1,
 					Alpha: a,
-					C:     nPillar * c1 / float64(*segments),
+					C:     nPillar * c1,
 				},
-				Segments: *segments,
-				T:        *temp,
+				Devices: *devices,
+				T:       *temp,
 			}
 		}
 		fmt.Println()
-		fmt.Println("Same chain with the barrier shortened to 1.000 nm.")
+		fmt.Println("Same series string with the barrier shortened to 1.000 nm.")
 		fmt.Println("This is not the published midplane gap. It is the distance at which tunneling exists.")
 		runBoth(short, ratio, *duration, stored)
 	}
@@ -125,24 +127,12 @@ func runBoth(layer func(float64) Chain, alpha, duration, stored float64) {
 	fmt.Println()
 	fmt.Println("Equilibrium chain (detailed balance, α = 1)")
 	eq := layer(1)
-	eq.Link = linkOf(eq)
 	runChain(&eq, duration, stored)
 
 	fmt.Println()
 	fmt.Println("Spectral-ratchet chain (α = u_out/u_in)")
 	rat := layer(alpha)
-	rat.Link = linkOf(rat)
 	runChain(&rat, duration, stored)
-}
-
-func linkOf(c Chain) float64 {
-	// Metal links are a short next to the tunnel resistance. A factor of
-	// 200 keeps a visible drop along the chain without a stiff timestep.
-	g := c.Conductance(c.T)
-	if g == 0 {
-		return 1
-	}
-	return 200 * g
 }
 
 func reportCavity(a, area float64) {
@@ -189,18 +179,20 @@ func reportTunnel(b, k, nu, gammaOne, nPillar, gammaChip float64) {
 }
 
 func runChain(c *Chain, duration, stored float64) {
-	g := c.Conductance(c.T) * float64(c.Segments)
+	n := c.Devices
+	g := c.Conductance(c.T)
 	voc := c.openCircuitVoltage(c.T)
-	fmt.Printf("  segments %d   α = %s   V_oc = %s\n", c.Segments, sci(c.Alpha), volts(voc))
+	fmt.Printf("  %d devices in series, walls of each tied to the pillars of the next\n", n)
+	fmt.Printf("  α = %s   V_oc per device = %s   open-circuit stack = %s\n",
+		sci(c.Alpha), volts(voc), volts(float64(n)*voc))
 	if c.Gamma == 0 {
-		fmt.Println("  no tunnel current at this barrier. The chain sits at 0 V and delivers 0 W.")
-		fmt.Println("  The Casimir energy stays in the cavity because the plates cannot move.")
+		fmt.Println("  no tunnel current at this barrier. The stack sits at 0 V and delivers 0 W.")
+		fmt.Println("  The Casimir energy stays in the cavities because the plates cannot move.")
 		return
 	}
-	fmt.Printf("  segment C = %s   segment tunnel G = %s   link G = %s\n",
-		farads(c.C), siemens(c.Conductance(c.T)), siemens(c.Link))
+	fmt.Printf("  device C = %s   device tunnel G = %s\n", farads(c.C), siemens(g))
 
-	// Open circuit: every pillar should sit at V_oc.
+	// Open circuit: every device sits at V_oc, and the stack is N times that.
 	open := *c
 	open.Load = 0
 	open.V = nil
@@ -208,21 +200,24 @@ func runChain(c *Chain, duration, stored float64) {
 		fmt.Println("  open-circuit solve did not converge")
 		return
 	}
-	fmt.Printf("  open circuit              contact %s   far end %s\n",
-		volts(open.V[0]), volts(open.V[len(open.V)-1]))
+	fmt.Printf("  open circuit              first %s   last %s   stack %s\n",
+		volts(open.V[0]), volts(open.V[len(open.V)-1]), volts(open.StackVoltage()))
 
-	tau := (c.C * float64(c.Segments)) / g
+	tau := c.C / g
 	dur := duration
 	if dur <= 0 {
 		dur = 8 * tau
 	}
+	// One cavity's store times the number of devices in the string.
+	chainStore := stored * float64(n)
 
-	// Detailed balance has a zero steady state. Show a charged chain discharging.
+	// Detailed balance has a zero steady state. Show a charged string discharging.
 	if math.Abs(voc) < 1e-9 {
-		fmt.Printf("  internal resistance       %s\n", ohms(1/g))
-		fmt.Println("  steady state is 0 V. A passive load draws no net current.")
+		r := float64(n) / g
+		fmt.Printf("  stack resistance          %s\n", ohms(r))
+		fmt.Println("  steady state is 0 V on every device. A passive load draws no net current.")
 		run := *c
-		run.Load = 1 / g
+		run.Load = r
 		run.init(kB * c.T / e)
 		fmt.Printf("  discharge from kT/e       initial capacitor energy %s\n", joules(run.energy(run.V)))
 		led := run.Simulate(dur, 0)
@@ -231,16 +226,14 @@ func runChain(c *Chain, duration, stored float64) {
 		return
 	}
 
-	// Matched load from the lumped conductance, then a short scan around it.
-	best := scanLoad(c, 1/g)
+	// Matched load for N identical devices in series is about N/G.
+	best := scanLoad(c, float64(n)/g)
 	fmt.Printf("  matched load             %s\n", ohms(best.Load))
-	fmt.Printf("  steady contact voltage   %s\n", volts(best.V[0]))
-	fmt.Printf("  steady far-end voltage   %s\n", volts(best.V[len(best.V)-1]))
-	fmt.Printf("  load current             %s\n", amps(best.LoadCurrent()))
-	fmt.Printf("  tunnel current           %s   (equals the load current)\n", amps(best.TunnelCurrent()))
+	fmt.Printf("  stack voltage            %s\n", volts(best.StackVoltage()))
+	fmt.Printf("  series current           %s\n", amps(best.LoadCurrent()))
 	fmt.Printf("  load power               %s\n", watts(best.LoadPower()))
 	if best.LoadPower() > 0 {
-		fmt.Printf("  cavity store at this power   would last %s, and only if the plates could close\n", seconds(stored/best.LoadPower()))
+		fmt.Printf("  chain store at this power    would last %s, and only if the plates could close\n", seconds(chainStore/best.LoadPower()))
 		fmt.Println("  They are fixed, and closing them releases the store once. It does not fund a current.")
 	}
 	printChain(best)
@@ -256,7 +249,6 @@ func printLedger(led Ledger, tau float64) {
 	fmt.Printf("  transient                 %s   %d steps   RC = %s\n", seconds(led.Time), led.Steps, seconds(tau))
 	fmt.Printf("  Δ capacitor energy        %s\n", joules(led.ECap1-led.ECap0))
 	fmt.Printf("  energy in the load        %s\n", joules(led.ELoad))
-	fmt.Printf("  energy in the links       %s\n", joules(led.ELinks))
 	fmt.Printf("  energy from the junctions %s\n", joules(led.EFromJunctions))
 	fmt.Printf("  ledger residual           %s\n", joules(led.Unaccounted()))
 }
@@ -283,7 +275,7 @@ func scanLoad(proto *Chain, r0 float64) Chain {
 }
 
 func printChain(c Chain) {
-	fmt.Print("  chain V (contact → far end):")
+	fmt.Print("  device V (first pillars → last walls):")
 	for i, v := range c.V {
 		if i > 0 {
 			fmt.Print("  ")
@@ -293,16 +285,7 @@ func printChain(c Chain) {
 		fmt.Print(volts(v))
 	}
 	fmt.Println()
-	if len(c.V) > 1 {
-		fmt.Print("  link current toward contact:")
-		for i := 0; i+1 < len(c.V); i++ {
-			// Electrons flow toward the contact, so the conventional link
-			// current LinkCurrent is negative. Print the electron-side
-			// current collected from the upstream segments.
-			fmt.Printf(" %s", amps(-c.LinkCurrent(i)))
-		}
-		fmt.Println()
-	}
+	fmt.Printf("  stack %s   series current %s\n", volts(c.StackVoltage()), amps(c.LoadCurrent()))
 }
 
 // reportSpec scales the published 1.5 V, 25 µA MicroSparc point against
@@ -331,13 +314,14 @@ func reportSpec(area, gap, T, nPillar, nu, k, cOne float64) {
 	alphaV := math.Exp(e * vSpec / (kB * T))
 	fmt.Printf("  α for 1.5 V from one junction  %s   (kT/e = %s)\n", sci(alphaV), volts(kB*T/e))
 
-	// Series stack of spectral-ratchet junctions. Voltage adds, current does not.
+	// Walls of one device tied to the pillars of the next. Voltage adds,
+	// and the series current stays the current of one device.
 	aSpec := spectralRatio(gap, omegaPAu)
 	vCell := (kB * T / e) * math.Log(aSpec)
 	if vCell > 0 {
 		nSeries := vSpec / vCell
-		fmt.Printf("  series cells of spectral α for 1.5 V   %s\n", sci(nSeries))
-		fmt.Println("  Current stays the one-layer tunnel current, which is zero at a 50 nm barrier.")
+		fmt.Printf("  series devices of spectral α for 1.5 V   %s\n", sci(nSeries))
+		fmt.Println("  The series current is one device's tunnel current, which is zero at a 50 nm barrier.")
 	}
 	_ = cOne
 }

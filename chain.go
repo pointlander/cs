@@ -6,74 +6,98 @@ package main
 
 import "math"
 
-// Chain is a line of pillar segments between two wall electrodes.
+// Chain is a series string of Casimir devices.
 //
-// The walls are one electrical node. Pillars are tied together along the
-// line by Link conductance and exchange electrons with the walls by
-// tunneling. The load sits between the wall node and pillar 0, the contact.
+// Each device has its two walls tied into one terminal and its pillars
+// tied into the other. The walls of device i are wired to the pillars of
+// device i+1, so the device voltages add. The load closes the string
+// from the pillars of the first device to the walls of the last.
 //
-// v[i] = φ_wall − φ_pillar. Positive v means electrons have accumulated
-// on that pillar. Every segment uses the same junction parameters; Gamma
-// and C on Junction are already the per-segment totals.
+// v[i] = φ_walls − φ_pillars of that device. Positive v means electrons
+// have accumulated on the pillars. Junction.Gamma and Junction.C are the
+// totals for one device.
 type Chain struct {
 	Junction
-	Segments int
-	Link     float64 // siemens between neighbouring segments
-	Load     float64 // ohms; 0 means open circuit
-	T        float64
-	V        []float64
+	Devices int
+	Load    float64 // ohms; 0 means open circuit
+	T       float64
+	V       []float64
 }
 
 func (c *Chain) init(v0 float64) {
-	c.V = make([]float64, c.Segments)
+	c.V = make([]float64, c.Devices)
 	for i := range c.V {
 		c.V[i] = v0
 	}
 }
 
-// residual is the KCL residual whose roots are the steady voltages.
-// F_i = 0 is C dv_i/dt = 0 written as the current into each pillar node.
+// StackVoltage is the end-to-end voltage, pillars of the first device to
+// walls of the last.
+func (c *Chain) StackVoltage() float64 {
+	return stackOf(c.V)
+}
+
+func stackOf(v []float64) float64 {
+	var s float64
+	for _, vi := range v {
+		s += vi
+	}
+	return s
+}
+
+// LoadCurrent is the series current through the load.
+func (c *Chain) LoadCurrent() float64 {
+	if c.Load <= 0 || len(c.V) == 0 {
+		return 0
+	}
+	return c.StackVoltage() / c.Load
+}
+
+// LoadPower is V·I in the load.
+func (c *Chain) LoadPower() float64 {
+	if len(c.V) == 0 {
+		return 0
+	}
+	return c.StackVoltage() * c.LoadCurrent()
+}
+
+func (c *Chain) seriesCurrent(v []float64) float64 {
+	if c.Load <= 0 || len(v) == 0 {
+		return 0
+	}
+	return stackOf(v) / c.Load
+}
+
+// residual is the KCL residual of each device. The same series current
+// leaves every device, so F_i = I_tunnel(v_i) − I_series.
 func (c *Chain) residual(v []float64) []float64 {
-	n := len(v)
-	f := make([]float64, n)
-	for i := 0; i < n; i++ {
-		f[i] = c.Current(v[i], c.T)
-		if i > 0 {
-			f[i] -= c.Link * (v[i] - v[i-1])
-		}
-		if i+1 < n {
-			f[i] -= c.Link * (v[i] - v[i+1])
-		}
-		if i == 0 && c.Load > 0 {
-			f[i] -= v[0] / c.Load
-		}
+	iSeries := c.seriesCurrent(v)
+	f := make([]float64, len(v))
+	for i := range v {
+		f[i] = c.Current(v[i], c.T) - iSeries
 	}
 	return f
 }
 
-// jacobian of residual. dI/dv is negative.
+// jacobian of residual. dI/dv is negative, and the shared load couples
+// every device to every other device.
 func (c *Chain) jacobian(v []float64) [][]float64 {
 	n := len(v)
 	j := make([][]float64, n)
 	beta := e / (kB * c.T)
 	voc := c.openCircuitVoltage(c.T)
+	share := 0.0
+	if c.Load > 0 {
+		share = 1 / c.Load
+	}
 	for i := 0; i < n; i++ {
 		j[i] = make([]float64, n)
 		x := 0.5 * beta * (voc - v[i])
 		dI := -beta * e * c.Gamma * math.Cosh(clamp(x, 40))
-		diag := dI
-		if i > 0 {
-			diag -= c.Link
-			j[i][i-1] = c.Link
+		for k := 0; k < n; k++ {
+			j[i][k] = -share
 		}
-		if i+1 < n {
-			diag -= c.Link
-			j[i][i+1] = c.Link
-		}
-		if i == 0 && c.Load > 0 {
-			diag -= 1 / c.Load
-		}
-		j[i][i] = diag
+		j[i][i] += dI
 	}
 	return j
 }
@@ -88,10 +112,10 @@ func clamp(x, lim float64) float64 {
 	return x
 }
 
-// Steady solves KCL for the pillar voltages. It returns false if Newton
+// Steady solves KCL for the device voltages. It returns false if Newton
 // does not settle.
 func (c *Chain) Steady() bool {
-	n := c.Segments
+	n := c.Devices
 	if n < 1 {
 		return false
 	}
@@ -206,39 +230,6 @@ func solve(a [][]float64, b []float64) []float64 {
 	return x
 }
 
-// LoadCurrent is the conventional current through the load, into pillar 0.
-func (c *Chain) LoadCurrent() float64 {
-	if c.Load <= 0 || len(c.V) == 0 {
-		return 0
-	}
-	return c.V[0] / c.Load
-}
-
-// LoadPower is V·I in the load.
-func (c *Chain) LoadPower() float64 {
-	i := c.LoadCurrent()
-	if len(c.V) == 0 {
-		return 0
-	}
-	return c.V[0] * i
-}
-
-// LinkCurrent returns the conventional current flowing from segment i+1
-// into segment i (toward the contact when electrons are leaving that way).
-func (c *Chain) LinkCurrent(i int) float64 {
-	// Conventional current from i+1 into i equals G (φ_{i+1} − φ_i) = G (v_i − v_{i+1}).
-	return c.Link * (c.V[i] - c.V[i+1])
-}
-
-// TunnelCurrent is the sum of the junction currents that charge the pillars.
-func (c *Chain) TunnelCurrent() float64 {
-	var s float64
-	for _, v := range c.V {
-		s += c.Current(v, c.T)
-	}
-	return s
-}
-
 // deriv writes C dv/dt from KCL into dst.
 func (c *Chain) deriv(v, dst []float64) {
 	f := c.residual(v)
@@ -247,7 +238,7 @@ func (c *Chain) deriv(v, dst []float64) {
 	}
 }
 
-// energy of the pillar-to-wall capacitors.
+// energy of the device capacitors.
 func (c *Chain) energy(v []float64) float64 {
 	var s float64
 	for _, vi := range v {
@@ -259,10 +250,11 @@ func (c *Chain) energy(v []float64) float64 {
 // Ledger is the integrated energy balance of a transient.
 //
 // Electrically, power supplied by the tunnel elements equals the sum of
-// capacitor storage, load dissipation and link dissipation:
+// capacitor storage and load dissipation:
 //
 //	EFromJunctions = ΔECap + ELoad + ELinks
 //
+// ELinks is zero: the wall-to-pillar ties are ideal wires.
 // EFromJunctions is positive when the junctions act as a source. Under
 // detailed balance (α = 1) it is never positive for this RC chain: a
 // charged chain only discharges. A ratchet (α ≠ 1) makes it positive,
@@ -294,24 +286,18 @@ func (c *Chain) Simulate(duration, dt float64) Ledger {
 		return led
 	}
 	if dt <= 0 {
-		g := c.Link
+		// Common-mode stiffness is G + N/R. Difference modes are just G.
+		g := c.Conductance(c.T)
 		if c.Load > 0 {
-			gl := 1 / c.Load
-			if gl > g {
-				g = gl
-			}
-		}
-		gj := c.Conductance(c.T)
-		if gj > g {
-			g = gj
+			g += float64(len(c.V)) / c.Load
 		}
 		if g == 0 {
 			led.ECap1 = led.ECap0
 			led.Time = duration
 			return led
 		}
-		// The link pole is the fast one. Stage quadrature on a step of
-		// 0.02 RC keeps the ledger inside a part in 10^6 of the stored energy.
+		// Stage quadrature on a step of 0.02 RC keeps the ledger inside
+		// a part in 10^6 of the stored energy.
 		dt = 0.02 * c.C / g
 	}
 	steps := int(duration / dt)
@@ -337,16 +323,13 @@ func (c *Chain) Simulate(duration, dt float64) Ledger {
 	return led
 }
 
-// powerAt returns load dissipation, link dissipation, and electrical
-// power delivered by the tunnel elements (Σ v_i I_i).
+// powerAt returns load dissipation, link dissipation (always zero), and
+// electrical power delivered by the tunnel elements (Σ v_i I_i).
 func (c *Chain) powerAt(v []float64) [3]float64 {
 	var p [3]float64
 	if c.Load > 0 && len(v) > 0 {
-		p[0] = v[0] * v[0] / c.Load
-	}
-	for i := 0; i+1 < len(v); i++ {
-		dv := v[i] - v[i+1]
-		p[1] += c.Link * dv * dv
+		iSeries := stackOf(v) / c.Load
+		p[0] = stackOf(v) * iSeries
 	}
 	for _, vi := range v {
 		p[2] += vi * c.Current(vi, c.T)

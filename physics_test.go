@@ -82,8 +82,7 @@ func TestOpenCircuitVoltage(t *testing.T) {
 func TestChainOpenCircuit(t *testing.T) {
 	c := Chain{
 		Junction: Junction{Gamma: 1e5, Alpha: 3, C: 1e-15},
-		Segments: 6,
-		Link:     1e-6,
+		Devices:  6,
 		Load:     0,
 		T:        300,
 	}
@@ -93,57 +92,56 @@ func TestChainOpenCircuit(t *testing.T) {
 	voc := c.openCircuitVoltage(c.T)
 	for i, v := range c.V {
 		if math.Abs(v-voc)/voc > 1e-8 {
-			t.Fatalf("segment %d voltage %g want %g", i, v, voc)
+			t.Fatalf("device %d voltage %g want %g", i, v, voc)
 		}
+	}
+	// Walls of one device are the pillars of the next, so the stack is N·V_oc.
+	want := float64(c.Devices) * voc
+	if math.Abs(c.StackVoltage()-want)/want > 1e-8 {
+		t.Fatalf("stack %g want %g", c.StackVoltage(), want)
 	}
 }
 
-func TestChainCollects(t *testing.T) {
+func TestSeriesCurrent(t *testing.T) {
 	c := Chain{
 		Junction: Junction{Gamma: 1e5, Alpha: 3, C: 1e-15},
-		Segments: 5,
-		Link:     1e-4,
-		Load:     1e5,
+		Devices:  5,
+		Load:     1e8,
 		T:        300,
 	}
 	if !c.Steady() {
 		t.Fatal("newton failed")
 	}
-	// KCL: load current equals the sum of the tunnel currents.
-	if rel := math.Abs(c.LoadCurrent()-c.TunnelCurrent()) / math.Abs(c.TunnelCurrent()); rel > 1e-8 {
-		t.Fatalf("load %g tunnel %g", c.LoadCurrent(), c.TunnelCurrent())
+	// One series current: every device's tunnel current equals the load current,
+	// and the load voltage is the sum of the device voltages.
+	iLoad := c.LoadCurrent()
+	if iLoad <= 0 {
+		t.Fatalf("load current %g", iLoad)
 	}
-	// Far from the contact the pillar is at least as charged as the contact.
-	if c.V[len(c.V)-1]+1e-12 < c.V[0] {
-		t.Fatalf("far end %g below contact %g", c.V[len(c.V)-1], c.V[0])
+	for i, v := range c.V {
+		it := c.Current(v, c.T)
+		if rel := math.Abs(it-iLoad) / iLoad; rel > 1e-8 {
+			t.Fatalf("device %d current %g load %g", i, it, iLoad)
+		}
+		if v <= 0 || v >= c.openCircuitVoltage(c.T) {
+			t.Fatalf("device %d voltage %g outside (0, Voc)", i, v)
+		}
 	}
-	// Upstream link current equals the tunnel current of the segments beyond it.
-	for i := 0; i+1 < len(c.V); i++ {
-		var upstream float64
-		for k := i + 1; k < len(c.V); k++ {
-			upstream += c.Current(c.V[k], c.T)
-		}
-		// Electrons flow downstream, conventional link current is toward the far end.
-		got := -c.LinkCurrent(i)
-		if math.Abs(upstream) > 0 {
-			if rel := math.Abs(got-upstream) / math.Abs(upstream); rel > 1e-6 {
-				t.Fatalf("link %d current %g upstream %g", i, got, upstream)
-			}
-		}
+	if rel := math.Abs(c.LoadPower()-iLoad*c.StackVoltage()) / c.LoadPower(); rel > 1e-12 {
+		t.Fatalf("power %g versus I·V %g", c.LoadPower(), iLoad*c.StackVoltage())
 	}
 }
 
 func TestEquilibriumLedger(t *testing.T) {
 	c := Chain{
-		Junction: Junction{Gamma: 5e4, Alpha: 1, C: 2e-15},
-		Segments: 4,
-		Link:     1e-5,
-		Load:     5e4,
+		Junction: Junction{Gamma: 1e6, Alpha: 1, C: 1e-15},
+		Devices:  4,
+		Load:     1e7,
 		T:        300,
 	}
 	c.init(0.02)
 	e0 := c.energy(c.V)
-	led := c.Simulate(2e-6, 0)
+	led := c.Simulate(2e-7, 0)
 	if math.Abs(led.Unaccounted()) > 1e-6*e0 {
 		t.Fatalf("ledger residual %g on a store of %g", led.Unaccounted(), e0)
 	}
@@ -158,14 +156,13 @@ func TestEquilibriumLedger(t *testing.T) {
 
 func TestRatchetSuppliesPower(t *testing.T) {
 	c := Chain{
-		Junction: Junction{Gamma: 5e4, Alpha: 2, C: 2e-15},
-		Segments: 4,
-		Link:     1e-5,
-		Load:     2e5,
+		Junction: Junction{Gamma: 1e6, Alpha: 2, C: 1e-15},
+		Devices:  4,
+		Load:     1e7,
 		T:        300,
 	}
 	c.init(0)
-	led := c.Simulate(5e-6, 0)
+	led := c.Simulate(1e-6, 0)
 	if math.Abs(led.Unaccounted()) > 1e-18 {
 		t.Fatalf("ledger residual %g", led.Unaccounted())
 	}

@@ -119,6 +119,90 @@ func TestDeviceGeometry(t *testing.T) {
 	}
 }
 
+func TestRadioVacuum(t *testing.T) {
+	const a = 100e-9
+	u0 := radioZeroPoint(radioHzLow, radioHzHigh)
+	uT := radioThermal(radioHzLow, radioHzHigh, 300)
+	if u0 <= 0 || uT <= u0 {
+		t.Fatalf("radio densities zero-point %g thermal %g", u0, uT)
+	}
+	share := casimirBandFraction(a, radioHzHigh)
+	if share <= 0 || share > 1e-6 {
+		t.Fatalf("radio share of the Casimir integral %g", share)
+	}
+	j := Junction{Gamma: 1e6, Alpha: tunnelAlphaEquilibrium(), C: 1e-15}
+	if j.Current(0, 300) != 0 {
+		t.Fatalf("radio equilibrium current %g", j.Current(0, 300))
+	}
+	const f = 30e9
+	p := planckPowerDensity(f, 300)
+	if rel := math.Abs(p-kB*300) / (kB * 300); rel > 0.01 {
+		t.Fatalf("Planck density %g kT %g", p, kB*300)
+	}
+	got := acCyclePower(j, 300, 1e-6)
+	// Small-signal cycle average is −G V_peak²/2.
+	want := -j.Conductance(300) * 0.5 * 1e-12
+	if rel := math.Abs(got-want) / math.Abs(want); rel > 1e-6 {
+		t.Fatalf("AC power %g want %g", got, want)
+	}
+	if got >= 0 {
+		t.Fatal("an imposed tone must be absorbed")
+	}
+}
+
+func TestVacuumAndVibration(t *testing.T) {
+	if tunnelAlphaEquilibrium() != 1 {
+		t.Fatal("equilibrium vacuum must have α = 1")
+	}
+	const a = 100e-9
+	var photon, gluon, electron vacuumField
+	for _, f := range vacuumFields() {
+		switch f.name {
+		case "photon":
+			photon = f
+		case "gluon":
+			gluon = f
+		case "electron":
+			electron = f
+		}
+	}
+	if confinedWeight(photon, a) != 1 {
+		t.Fatalf("photon weight %g", confinedWeight(photon, a))
+	}
+	if confinedWeight(gluon, a) != 0 || confinedWeight(electron, a) != 0 {
+		t.Fatal("unconfined fields must not contribute a deficit")
+	}
+	// A confined electron field would still be gone at 100 nm.
+	electron.confined = true
+	if confinedWeight(electron, a) != 0 {
+		t.Fatalf("massive deficit %g", confinedWeight(electron, a))
+	}
+
+	k := kappa(phiAu)
+	if vibrateFactor(k, 0) != 1 {
+		t.Fatal("still pillars must not change the rate")
+	}
+	// I_0(1) = 1.2660658777520084
+	if rel := math.Abs(besselI0(1)-1.2660658777520084) / 1.2660658777520084; rel > 1e-12 {
+		t.Fatalf("I0(1) %g", besselI0(1))
+	}
+	j := Junction{Gamma: 1e6 * vibrateFactor(k, 1e-9), Alpha: 1, C: 1e-15}
+	if j.Current(0, 300) != 0 {
+		t.Fatalf("vibrating equilibrium current %g", j.Current(0, 300))
+	}
+
+	b := 25e-9
+	face := pillarFace(5e-3, 50e-9)
+	if casimirForce(b, 0, face) != 0 {
+		t.Fatal("centered pillar must feel no force")
+	}
+	w := casimirCycleWork(b, 1e-9, face)
+	e := math.Abs(CasimirEnergyPerArea(b) * face)
+	if math.Abs(w) > 1e-9*e {
+		t.Fatalf("cycle work %g against energy %g", w, e)
+	}
+}
+
 func TestDetailedBalance(t *testing.T) {
 	j := Junction{Gamma: 1e6, Alpha: 1, C: 1e-15}
 	if j.Current(0, 300) != 0 {

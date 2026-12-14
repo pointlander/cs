@@ -45,6 +45,7 @@ func main() {
 	chip := flag.Float64("chip", 5e-3, "chip side length")
 	alpha := flag.Float64("alpha", 0, "rate ratio α; 0 derives it from the vacuum spectrum")
 	roughness := flag.Float64("roughness", 10e-9, "rms roughness of the walls; 0 is a flat wall")
+	amp := flag.Float64("amp", 1e-9, "pillar vibration amplitude")
 	duration := flag.Float64("time", 0, "transient length in seconds; 0 picks a few RC times")
 	flag.Parse()
 
@@ -60,8 +61,12 @@ func main() {
 	if b == 0 {
 		b = platePillarGap(*gap, *side)
 	}
-	if b <= 0 || *roughness < 0 {
-		fmt.Fprintln(os.Stderr, "barrier must be positive and roughness must be non-negative")
+	if b <= 0 || *roughness < 0 || *amp < 0 {
+		fmt.Fprintln(os.Stderr, "barrier must be positive, roughness and amplitude must be non-negative")
+		os.Exit(1)
+	}
+	if *amp >= b {
+		fmt.Fprintln(os.Stderr, "vibration amplitude must stay inside the plate-to-pillar gap")
 		os.Exit(1)
 	}
 
@@ -143,6 +148,111 @@ func main() {
 
 	fmt.Println()
 	reportSpec(area, *gap, *temp, nPillar, nu, k, gammaChip, patches)
+	fmt.Println()
+	reportVacuum(*gap, *temp, gammaChip, cChip, *devices)
+	fmt.Println()
+	reportVibration(b, *amp, k, face, nPillar, gammaChip, cChip, *temp, *devices)
+	fmt.Println()
+	reportRadio(*gap, *chip, *temp, gammaChip, cChip, *devices)
+	fmt.Println()
+	reportRadioAC(*chip, *temp, gammaChip, cChip)
+}
+
+// reportVacuum asks whether a vacuum of every field drives a tunnel current.
+func reportVacuum(a, T, gamma, cdev float64, devices int) {
+	fmt.Println("Quantum vacuum, all fields")
+	fmt.Println("  Each field is in equilibrium. Deficit weights are in units of the electromagnetic Casimir density.")
+	for _, f := range vacuumFields() {
+		fmt.Printf("  %-10s confined %-5t  couples %-5t  deficit %s\n",
+			f.name, f.confined, f.couples, sci(confinedWeight(f, a)))
+	}
+	j := Junction{Gamma: gamma, Alpha: tunnelAlphaEquilibrium(), C: cdev}
+	ch := Chain{Junction: j, Devices: devices, T: T, Load: 1e6}
+	if !ch.Steady() {
+		fmt.Println("  equilibrium solve did not converge")
+		return
+	}
+	fmt.Printf("  rate ratio α              %s\n", sci(j.Alpha))
+	fmt.Printf("  current at 0 V            %s\n", amps(j.Current(0, T)))
+	fmt.Printf("  steady series current     %s\n", amps(ch.LoadCurrent()))
+	fmt.Printf("  steady load power         %s\n", watts(ch.LoadPower()))
+	fmt.Println("  Unconfined fields are present on both sides, so they do not unbalance the rates.")
+	fmt.Println("  The photon is confined, and it is in equilibrium too. No field drives a current.")
+}
+
+// reportVibration imposes x = A cos θ on every pillar and asks whether
+// that motion produces power.
+func reportVibration(b, amp, kappa, face float64, nPillar, gamma, cdev, T float64, devices int) {
+	factor := vibrateFactor(kappa, amp)
+	fmt.Println("Vibrating pillars")
+	fmt.Printf("  amplitude %s   I₀(2κA) = %s   (both tunnel directions)\n", metres(amp), sci(factor))
+	j := Junction{Gamma: gamma * factor, Alpha: tunnelAlphaEquilibrium(), C: cdev}
+	ch := Chain{Junction: j, Devices: devices, T: T, Load: 1e6}
+	if !ch.Steady() {
+		fmt.Println("  vibrating solve did not converge")
+		return
+	}
+	work := casimirCycleWork(b, amp, face) * nPillar
+	// The integral of a conservative force over a closed path is zero.
+	// What remains is the quadrature residual.
+	scale := math.Abs(CasimirEnergyPerArea(b)*face) * nPillar
+	if math.Abs(work) < 1e-9*scale {
+		work = 0
+	}
+	fmt.Printf("  rate ratio α              %s\n", sci(j.Alpha))
+	fmt.Printf("  current at 0 V            %s\n", amps(j.Current(0, T)))
+	fmt.Printf("  steady series current     %s\n", amps(ch.LoadCurrent()))
+	fmt.Printf("  steady load power         %s\n", watts(ch.LoadPower()))
+	fmt.Printf("  Casimir work per cycle    %s   over the whole row\n", joules(work))
+	fmt.Println("  The static force is conservative, so the closed vibration returns no work.")
+	fmt.Println("  The device does not produce power.")
+}
+
+// reportRadio asks whether the radio-frequency part of the electromagnetic
+// vacuum drives the load.
+func reportRadio(a, length, T, gamma, cdev float64, devices int) {
+	u0 := radioZeroPoint(radioHzLow, radioHzHigh)
+	uT := radioThermal(radioHzLow, radioHzHigh, T)
+	share := casimirBandFraction(a, radioHzHigh)
+	half := c / (2 * length)
+	fmt.Println("Quantum vacuum, radio waves")
+	fmt.Printf("  band                      %.3g Hz to %.3g Hz\n", radioHzLow, radioHzHigh)
+	fmt.Printf("  zero-point density        %s\n", joulesPerM3(u0))
+	fmt.Printf("  thermal density at %.0f K   %s\n", T, joulesPerM3(uT))
+	fmt.Printf("  share of the Casimir integral below %.3g Hz   %s\n", radioHzHigh, sci(share))
+	fmt.Printf("  pillar half-wave          %.3g Hz\n", half)
+	j := Junction{Gamma: gamma, Alpha: tunnelAlphaEquilibrium(), C: cdev}
+	ch := Chain{Junction: j, Devices: devices, T: T, Load: 1e6}
+	if !ch.Steady() {
+		fmt.Println("  radio solve did not converge")
+		return
+	}
+	fmt.Printf("  rate ratio α              %s\n", sci(j.Alpha))
+	fmt.Printf("  current at 0 V            %s\n", amps(j.Current(0, T)))
+	fmt.Printf("  steady series current     %s\n", amps(ch.LoadCurrent()))
+	fmt.Printf("  steady load power         %s\n", watts(ch.LoadPower()))
+	fmt.Println("  Radio modes are in equilibrium on both sides of the plates.")
+	fmt.Println("  The device does not produce power.")
+}
+
+// reportRadioAC asks whether the same radio bath produces alternating power.
+func reportRadioAC(length, T, gamma, cdev float64) {
+	half := c / (2 * length)
+	j := Junction{Gamma: gamma, Alpha: tunnelAlphaEquilibrium(), C: cdev}
+	g := j.Conductance(T)
+	// Equipartition on the device capacitance: (1/2) C ⟨V²⟩ = (1/2) kT.
+	vPeak := math.Sqrt(2 * kB * T / cdev)
+	delivered := acCyclePower(j, T, vPeak)
+	band := 4 * kB * T * (radioHzHigh - radioHzLow) / g
+	fmt.Println("Quantum vacuum radio waves, AC")
+	fmt.Printf("  half-wave                 %.3g Hz\n", half)
+	fmt.Printf("  available power per hertz %s   thermal, one matched channel\n", watts(planckPowerDensity(half, T)))
+	fmt.Printf("  zero-point available      %s per hertz\n", watts(0))
+	fmt.Printf("  Johnson mean square       %s V²   over the radio band\n", sci(band))
+	fmt.Printf("  net AC power at %.0f K      %s\n", T, watts(0))
+	fmt.Printf("  imposed tone, peak %s   junction delivers %s\n", volts(vPeak), watts(delivered))
+	fmt.Println("  The equilibrium bath cancels cycle by cycle. An imposed tone is absorbed.")
+	fmt.Println("  The device does not produce AC power.")
 }
 
 func runBoth(layer func(float64) Chain, alpha, duration, stored float64) {

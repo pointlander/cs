@@ -8,14 +8,17 @@ import "math"
 
 // Chain is a series string of Casimir devices.
 //
-// Each device has its two walls tied into one terminal and its pillars
-// tied into the other. The walls of device i are wired to the pillars of
-// device i+1, so the device voltages add. The load closes the string
-// from the pillars of the first device to the walls of the last.
+// Each device has its two plates tied into one terminal. The top plate lies
+// over the bottom plate, the same size, so the bottom plate is not visible.
+// The plates sandwich the pillars so only the left side of each pillar is
+// visible. Metal joins the pillars there and sticks out of the sandwich.
+// It is the other terminal. The plates of device i are wired to the connector of
+// device i+1, so the device voltages add. The load closes the string from
+// the connector of the first device to the plates of the last.
 //
-// v[i] = φ_walls − φ_pillars of that device. Positive v means electrons
-// have accumulated on the pillars. Junction.Gamma and Junction.C are the
-// totals for one device.
+// v[i] = φ_plates − φ_connector of that device. Positive v means electrons have
+// accumulated on the pillars. Junction.Gamma and Junction.C are the totals
+// for one device.
 type Chain struct {
 	Junction
 	Devices int
@@ -31,8 +34,8 @@ func (c *Chain) init(v0 float64) {
 	}
 }
 
-// StackVoltage is the end-to-end voltage, pillars of the first device to
-// walls of the last.
+// StackVoltage is the end-to-end voltage, connector of the first device to
+// plates of the last.
 func (c *Chain) StackVoltage() float64 {
 	return stackOf(c.V)
 }

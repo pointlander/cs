@@ -6,18 +6,25 @@
 //
 // Public description (casimir.inc/tech): two metal plates about 100 nm
 // apart, fixed to a substrate so the Casimir force cannot collapse them,
-// electrically tied into one terminal. A line of nano-pillars stands on
-// the midplane, tied into the other terminal and isolated from the walls.
-// Electrons are supposed to tunnel from the walls onto the pillars more
-// often than they tunnel back, because the cavity excludes vacuum modes.
-// A load between the two terminals would then carry a continuous current.
+// electrically tied into one terminal. A line of nano-pillars runs in the
+// gap, parallel to the plates, tied into the other terminal and isolated
+// from the plates. Electrons are supposed to tunnel from the plates onto the
+// pillars more often than they tunnel back, because the cavity excludes
+// vacuum modes. A load between the two terminals would then carry a
+// continuous current.
 //
-// Devices are chained by wiring the two walls of one device to the pillars
-// of the next, so the device voltages add and the same current passes
-// through every device. The walls are rough: the tunnel rate is the
-// average of the WKB factor over a Gaussian height. Peaks closer than the
-// contact gap are left out of that average. The plates being fixed, the
-// Casimir force does no work. This program integrates that series string
+// One device is that row. The top plate lies over the bottom plate, the same
+// size, so the bottom plate is not visible. The plates sandwich the pillars
+// so only the left side of each pillar is visible. Metal joins the pillars
+// there and sticks out of the sandwich. That end is the connector, not a
+// tunnel face. Each plate faces the covered run of the pillar, and the
+// tunnel rate scales with that face.
+// Devices are chained by wiring the two plates of
+// one device to that connector on the next, so the device voltages add and the
+// same current passes through every device. The plates are rough: the tunnel
+// rate is the average of the WKB factor over a Gaussian height. Peaks closer
+// than the contact gap are left out of that average. The plates being fixed,
+// the Casimir force does no work. This program integrates that series string
 // under two closures of the tunnel rates and keeps an energy ledger for each.
 package main
 
@@ -30,11 +37,11 @@ import (
 
 func main() {
 	gap := flag.Float64("gap", 100e-9, "plate separation of the Casimir cavity")
-	barrier := flag.Float64("barrier", 0, "wall-to-pillar tunnel gap; 0 means gap/2, the midplane")
+	barrier := flag.Float64("barrier", 0, "plate-to-pillar tunnel gap; 0 means (gap−side)/2")
 	temp := flag.Float64("temp", 300, "temperature in kelvin")
-	devices := flag.Int("devices", 8, "devices in series; walls of each tie to the pillars of the next")
-	side := flag.Float64("side", 50e-9, "pillar cross-section side")
-	pitch := flag.Float64("pitch", 200e-9, "pillar pitch")
+	devices := flag.Int("devices", 8, "devices in series; plates of each tie to the left connector of the next")
+	side := flag.Float64("side", 50e-9, "pillar thickness across the gap, and its width along the row")
+	pitch := flag.Float64("pitch", 200e-9, "pillar pitch along the row")
 	chip := flag.Float64("chip", 5e-3, "chip side length")
 	alpha := flag.Float64("alpha", 0, "rate ratio α; 0 derives it from the vacuum spectrum")
 	roughness := flag.Float64("roughness", 10e-9, "rms roughness of the walls; 0 is a flat wall")
@@ -45,9 +52,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "gap, temp, devices, side, pitch and chip must be positive")
 		os.Exit(1)
 	}
+	if *side >= *gap && *barrier == 0 {
+		fmt.Fprintln(os.Stderr, "pillar side must be thinner than the plate separation")
+		os.Exit(1)
+	}
 	b := *barrier
 	if b == 0 {
-		b = *gap / 2
+		b = platePillarGap(*gap, *side)
 	}
 	if b <= 0 || *roughness < 0 {
 		fmt.Fprintln(os.Stderr, "barrier must be positive and roughness must be non-negative")
@@ -55,15 +66,20 @@ func main() {
 	}
 
 	area := *chip * *chip
-	nPillar := area / (*pitch * *pitch)
+	// One row along the left edge of the chip. Not a filled lattice.
+	// Each pillar runs under the plates from the left connector, so the
+	// covered length is the plate depth. The attempt ν = φ/h is the rate
+	// of one side×side patch. The covered face is length×side.
+	nPillar := pillarRow(*chip, *pitch)
+	face := pillarFace(*chip, *side)
+	patches := face / (*side * *side)
 	k := kappa(phiAu)
 	nu := phiAu / (2 * math.Pi * hbar) // attempt frequency φ/h
-	// Two walls, one pillar: the walls are the same node, so the two
-	// barriers are in parallel. Each wall is rough.
+	// Two plates, one node, so the two barriers are in parallel. Each plate is rough.
 	rate := roughTunnel(nu, k, b, *roughness)
-	gammaOne := 2 * rate
+	gammaOne := 2 * rate * patches
 	gammaChip := nPillar * gammaOne
-	cOne := 2 * eps0 * *side * *side / b
+	cOne := 2 * eps0 * face / b
 	cChip := nPillar * cOne
 
 	ratio := spectralRatio(*gap, omegaPAu)
@@ -72,15 +88,18 @@ func main() {
 	}
 
 	fmt.Println("Chained Casimir cavity")
-	fmt.Println("geometry from casimir.inc: fixed plates, pillars on the midplane,")
-	fmt.Println("rough walls, walls of one device wired to the pillars of the next.")
+	fmt.Println("one device: the top plate lies over the bottom plate, so the bottom plate is not visible.")
+	fmt.Println("The plates sandwich the pillars so only the left side of each pillar is visible. Metal joins that side and sticks out of the sandwich. Plates of one device wire to that metal on the next.")
 	fmt.Println()
 
 	reportCavity(*gap, area)
 	fmt.Println()
 	reportSpectrum(*gap, ratio, *alpha > 0)
 	fmt.Println()
-	reportTunnel(b, *roughness, k, nu, gammaOne, nPillar, gammaChip)
+	fmt.Printf("Row  length %s   pitch %s   pillar width %s   covered run %s   plate-to-pillar gap %s\n",
+		metres(*chip), metres(*pitch), metres(*side), metres(*chip), metres(b))
+	fmt.Println("  The top plate covers the bottom plate. The left end of each pillar sticks out and is the connector.")
+	reportTunnel(b, *roughness, k, nu, gammaOne, nPillar, gammaChip, patches)
 
 	layer := func(a float64) Chain {
 		return Chain{
@@ -99,16 +118,16 @@ func main() {
 	fmt.Printf("Chain at the stated barrier, b = %s\n", metres(b))
 	runBoth(layer, ratio, *duration, stored)
 
-	// A flat 50 nm gap does not tunnel. If the rough wall is still closed,
-	// repeat the string at 1 nm, where a gold work function passes an electron.
+	// If the rough covered face is still closed, repeat the string at 1 nm,
+	// where a gold work function passes an electron.
 	const tunneling = 1e-9
 	if gammaChip == 0 && b > 2*tunneling {
 		r1 := roughTunnel(nu, k, tunneling, *roughness)
-		c1 := 2 * eps0 * *side * *side / tunneling
+		c1 := 2 * eps0 * face / tunneling
 		near := func(a float64) Chain {
 			return Chain{
 				Junction: Junction{
-					Gamma: nPillar * 2 * r1,
+					Gamma: nPillar * 2 * r1 * patches,
 					Alpha: a,
 					C:     nPillar * c1,
 				},
@@ -118,12 +137,12 @@ func main() {
 		}
 		fmt.Println()
 		fmt.Println("Same series string with the barrier shortened to 1.000 nm.")
-		fmt.Println("This is not the published midplane gap. It is the distance at which tunneling exists.")
+		fmt.Println("This is not the plate-to-pillar clearance. It is the distance at which tunneling exists.")
 		runBoth(near, ratio, *duration, stored)
 	}
 
 	fmt.Println()
-	reportSpec(area, *gap, *temp, nPillar, nu, k, gammaChip)
+	reportSpec(area, *gap, *temp, nPillar, nu, k, gammaChip, patches)
 }
 
 func runBoth(layer func(float64) Chain, alpha, duration, stored float64) {
@@ -167,18 +186,19 @@ func reportSpectrum(a, ratio float64, forced bool) {
 		fmt.Printf("  rate ratio α = u_out/u_in %s\n", sci(ratio))
 	}
 	fmt.Println("  QED does not turn this deficit into a DC ratchet. α ≠ 1 is the")
-	fmt.Println("  atoll assumption: the walls are stimulated by u_out, the pillars by u_in.")
+	fmt.Println("  atoll assumption: the plates are stimulated by u_out, the pillars by u_in.")
 }
 
-func reportTunnel(b, sigma, k, nu, gammaOne, nPillar, gammaChip float64) {
-	smooth := 2 * tunnelRate(nu, k, b)
+func reportTunnel(b, sigma, k, nu, gammaOne, nPillar, gammaChip, patches float64) {
+	smooth := 2 * tunnelRate(nu, k, b) * patches
 	fmt.Printf("Tunneling  barrier b = %s   κ = %s /nm   attempt ν = φ/h = %s Hz\n",
 		metres(b), sci(k*1e-9), sci(nu))
-	fmt.Printf("  wall roughness            %s rms\n", metres(sigma))
-	fmt.Printf("  pillars on the chip       %s\n", sci(nPillar))
-	fmt.Printf("  flat-wall rate per pillar %s /s   (both walls)\n", sci(smooth))
-	fmt.Printf("  rough-wall rate per pillar %s /s\n", sci(gammaOne))
-	fmt.Printf("  rough-wall chip current   %s   (one way, before the load)\n", amps(e*gammaChip))
+	fmt.Printf("  plate roughness           %s rms\n", metres(sigma))
+	fmt.Printf("  pillars in the row        %s\n", sci(nPillar))
+	fmt.Printf("  patches on the covered face %s   per plate\n", sci(patches))
+	fmt.Printf("  flat-plate rate per pillar %s /s   (both plates)\n", sci(smooth))
+	fmt.Printf("  rough-plate rate per pillar %s /s\n", sci(gammaOne))
+	fmt.Printf("  rough-plate row current   %s   (one way, before the load)\n", amps(e*gammaChip))
 	fmt.Printf("  gaps below %s are left out of the average\n", metres(contactGap))
 }
 
@@ -186,7 +206,7 @@ func runChain(c *Chain, duration, stored float64) {
 	n := c.Devices
 	g := c.Conductance(c.T)
 	voc := c.openCircuitVoltage(c.T)
-	fmt.Printf("  %d devices in series, walls of each tied to the pillars of the next\n", n)
+	fmt.Printf("  %d devices in series, plates of each tied to the left connector of the next\n", n)
 	fmt.Printf("  α = %s   V_oc per device = %s   stack = %s\n",
 		sci(c.Alpha), volts(voc), volts(float64(n)*voc))
 	if c.Gamma == 0 {
@@ -279,7 +299,7 @@ func scanLoad(proto *Chain, r0 float64) Chain {
 }
 
 func printChain(c Chain) {
-	fmt.Print("  device V (first pillars → last walls):")
+	fmt.Print("  device V (first connector → last plates):")
 	for i, v := range c.V {
 		if i > 0 {
 			fmt.Print("  ")
@@ -294,7 +314,7 @@ func printChain(c Chain) {
 
 // reportSpec scales the published 1.5 V, 25 µA MicroSparc point against
 // the cavity energy and against detailed balance.
-func reportSpec(area, gap, T, nPillar, nu, k, gammaChip float64) {
+func reportSpec(area, gap, T, nPillar, nu, k, gammaChip, patches float64) {
 	const (
 		vSpec = 1.5
 		iSpec = 25e-6
@@ -308,10 +328,11 @@ func reportSpec(area, gap, T, nPillar, nu, k, gammaChip float64) {
 	fmt.Println("  the force would do once, if the plates were allowed to close from infinity.")
 
 	// One-way tunneling (reverse rate neglected) at current iSpec needs
-	// e · N · 2 · ν · exp(−2κb) = iSpec.
-	if nPillar*2*nu > 0 && iSpec < e*nPillar*2*nu {
-		b := math.Log(e*nPillar*2*nu/iSpec) / (2 * k)
-		fmt.Printf("  barrier for 25 µA one-way    %s   (with this attempt frequency and pitch)\n", metres(b))
+	// e · N · 2 · ν · (covered patches) · exp(−2κb) = iSpec.
+	pref := nPillar * 2 * nu * patches
+	if pref > 0 && iSpec < e*pref {
+		b := math.Log(e*pref/iSpec) / (2 * k)
+		fmt.Printf("  barrier for 25 µA one-way    %s   (with this face and pitch)\n", metres(b))
 	}
 
 	// A single junction at 300 K needs α = exp(eV/kT) to hold 1.5 V open circuit.
@@ -328,7 +349,7 @@ func reportSpec(area, gap, T, nPillar, nu, k, gammaChip float64) {
 		if gammaChip == 0 {
 			fmt.Println("  The series current is one device's tunnel current, which is zero at this barrier.")
 		} else {
-			fmt.Printf("  The series current stays one device's rough-wall tunnel current, %s one way.\n", amps(e*gammaChip))
+			fmt.Printf("  The series current stays one device's rough-plate tunnel current, %s one way.\n", amps(e*gammaChip))
 		}
 	}
 }

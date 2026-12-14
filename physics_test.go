@@ -98,6 +98,27 @@ func TestKappaScale(t *testing.T) {
 	}
 }
 
+func TestDeviceGeometry(t *testing.T) {
+	// A 5 mm chip with a 200 nm pitch is one row of 25 000 pillars,
+	// not a lattice of (5 mm / 200 nm)².
+	n := pillarRow(5e-3, 200e-9)
+	if n != 25000 {
+		t.Fatalf("row count %g", n)
+	}
+	// A 50 nm pillar centered in a 100 nm gap leaves 25 nm on each side.
+	b := platePillarGap(100e-9, 50e-9)
+	if b != 25e-9 {
+		t.Fatalf("plate-to-pillar gap %g", b)
+	}
+	// The pillar runs under the plate from the left connector. A 5 mm run
+	// that is 50 nm wide faces each plate with that area. The left end is
+	// outside the sandwich and is not part of the face.
+	face := pillarFace(5e-3, 50e-9)
+	if math.Abs(face-5e-3*50e-9) > 0 {
+		t.Fatalf("pillar face %g", face)
+	}
+}
+
 func TestDetailedBalance(t *testing.T) {
 	j := Junction{Gamma: 1e6, Alpha: 1, C: 1e-15}
 	if j.Current(0, 300) != 0 {

@@ -78,6 +78,28 @@ func kappa(phi float64) float64 {
 	return math.Sqrt(2*mEle*phi) / hbar
 }
 
+// pillarRow is the number of pillars in one row of length L. The pillars
+// run parallel to the plates. The top plate lies over the bottom plate, so
+// the bottom plate is covered, and only the left side of each pillar is
+// outside the plates. The row is a line, not a lattice filling the plate area.
+func pillarRow(length, pitch float64) float64 {
+	return length / pitch
+}
+
+// platePillarGap is the vacuum space on each side of a pillar of thickness
+// side, centered between two plates separated by gap.
+func platePillarGap(gap, side float64) float64 {
+	return (gap - side) / 2
+}
+
+// pillarFace is the area of one pillar that faces one plate. The pillar
+// runs under the plate, parallel to it, from the left connector across
+// length. width is the pillar width along the row. The left end sticks
+// out of the sandwich and is the connector, so it is not part of this face.
+func pillarFace(length, width float64) float64 {
+	return length * width
+}
+
 // tunnelRate is the one-way attempt rate through a flat rectangular barrier.
 // nu is the attempt frequency. A barrier of tens of nanometres underflows
 // to zero, which is the physical result.

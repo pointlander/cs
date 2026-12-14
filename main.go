@@ -17,8 +17,8 @@
 // size, so the bottom plate is not visible. The plates sandwich the pillars
 // so only the left side of each pillar is visible. Metal joins the pillars
 // there and sticks out of the sandwich. That end is the connector, not a
-// tunnel face. Each plate faces the covered run of the pillar, and the
-// tunnel rate scales with that face.
+// tunnel face. The pillars are round. The tunnel rate and the capacitance
+// use that round cross-section, not a flat face at one gap.
 // Devices are chained by wiring the two plates of
 // one device to that connector on the next, so the device voltages add and the
 // same current passes through every device. The plates are rough: the tunnel
@@ -40,7 +40,7 @@ func main() {
 	barrier := flag.Float64("barrier", 0, "plate-to-pillar tunnel gap; 0 means (gap−side)/2")
 	temp := flag.Float64("temp", 300, "temperature in kelvin")
 	devices := flag.Int("devices", 8, "devices in series; plates of each tie to the left connector of the next")
-	side := flag.Float64("side", 50e-9, "pillar thickness across the gap, and its width along the row")
+	side := flag.Float64("side", 50e-9, "pillar diameter")
 	pitch := flag.Float64("pitch", 200e-9, "pillar pitch along the row")
 	chip := flag.Float64("chip", 5e-3, "chip side length")
 	alpha := flag.Float64("alpha", 0, "rate ratio α; 0 derives it from the vacuum spectrum")
@@ -71,20 +71,19 @@ func main() {
 	}
 
 	area := *chip * *chip
-	// One row along the left edge of the chip. Not a filled lattice.
-	// Each pillar runs under the plates from the left connector, so the
-	// covered length is the plate depth. The attempt ν = φ/h is the rate
-	// of one side×side patch. The covered face is length×side.
+	// One row of round pillars along the left edge. Not a filled lattice.
+	// Each pillar runs under the plates from the left connector. The attempt
+	// ν = φ/h belongs to one square of side equal to the diameter; the round
+	// profile integrates that attempt over the local gap.
 	nPillar := pillarRow(*chip, *pitch)
-	face := pillarFace(*chip, *side)
-	patches := face / (*side * *side)
+	radius := *side / 2
 	k := kappa(phiAu)
 	nu := phiAu / (2 * math.Pi * hbar) // attempt frequency φ/h
-	// Two plates, one node, so the two barriers are in parallel. Each plate is rough.
-	rate := roughTunnel(nu, k, b, *roughness)
-	gammaOne := 2 * rate * patches
+	// Two plates, one node, so the two sides of the round pillar are in parallel.
+	rateOne := roundTunnelRate(nu, k, b, radius, *chip, *roughness)
+	gammaOne := 2 * rateOne
 	gammaChip := nPillar * gammaOne
-	cOne := 2 * eps0 * face / b
+	cOne := roundCapacitance(b, radius, *chip)
 	cChip := nPillar * cOne
 
 	ratio := spectralRatio(*gap, omegaPAu)
@@ -101,10 +100,10 @@ func main() {
 	fmt.Println()
 	reportSpectrum(*gap, ratio, *alpha > 0)
 	fmt.Println()
-	fmt.Printf("Row  length %s   pitch %s   pillar width %s   covered run %s   plate-to-pillar gap %s\n",
+	fmt.Printf("Row  length %s   pitch %s   round diameter %s   covered run %s   closest gap %s\n",
 		metres(*chip), metres(*pitch), metres(*side), metres(*chip), metres(b))
 	fmt.Println("  The top plate covers the bottom plate. The left end of each pillar sticks out and is the connector.")
-	reportTunnel(b, *roughness, k, nu, gammaOne, nPillar, gammaChip, patches)
+	reportTunnel(b, *roughness, k, nu, gammaOne, nPillar, gammaChip, radius, *chip)
 
 	layer := func(a float64) Chain {
 		return Chain{
@@ -127,12 +126,12 @@ func main() {
 	// where a gold work function passes an electron.
 	const tunneling = 1e-9
 	if gammaChip == 0 && b > 2*tunneling {
-		r1 := roughTunnel(nu, k, tunneling, *roughness)
-		c1 := 2 * eps0 * face / tunneling
+		r1 := roundTunnelRate(nu, k, tunneling, radius, *chip, *roughness)
+		c1 := roundCapacitance(tunneling, radius, *chip)
 		near := func(a float64) Chain {
 			return Chain{
 				Junction: Junction{
-					Gamma: nPillar * 2 * r1 * patches,
+					Gamma: nPillar * 2 * r1,
 					Alpha: a,
 					C:     nPillar * c1,
 				},
@@ -147,11 +146,11 @@ func main() {
 	}
 
 	fmt.Println()
-	reportSpec(area, *gap, *temp, nPillar, nu, k, gammaChip, patches)
+	reportSpec(area, *gap, *temp, nPillar, nu, k, radius, *chip, gammaChip)
 	fmt.Println()
 	reportVacuum(*gap, *temp, gammaChip, cChip, *devices)
 	fmt.Println()
-	reportVibration(b, *amp, k, face, nPillar, gammaChip, cChip, *temp, *devices)
+	reportVibration(b, *amp, k, radius, *chip, nPillar, gammaChip, cChip, *temp, *devices)
 	fmt.Println()
 	reportRadio(*gap, *chip, *temp, gammaChip, cChip, *devices)
 	fmt.Println()
@@ -182,7 +181,7 @@ func reportVacuum(a, T, gamma, cdev float64, devices int) {
 
 // reportVibration imposes x = A cos θ on every pillar and asks whether
 // that motion produces power.
-func reportVibration(b, amp, kappa, face float64, nPillar, gamma, cdev, T float64, devices int) {
+func reportVibration(b, amp, kappa, radius, length float64, nPillar, gamma, cdev, T float64, devices int) {
 	factor := vibrateFactor(kappa, amp)
 	fmt.Println("Vibrating pillars")
 	fmt.Printf("  amplitude %s   I₀(2κA) = %s   (both tunnel directions)\n", metres(amp), sci(factor))
@@ -192,10 +191,10 @@ func reportVibration(b, amp, kappa, face float64, nPillar, gamma, cdev, T float6
 		fmt.Println("  vibrating solve did not converge")
 		return
 	}
-	work := casimirCycleWork(b, amp, face) * nPillar
+	work := casimirCycleWork(b, radius, length, amp) * nPillar
 	// The integral of a conservative force over a closed path is zero.
 	// What remains is the quadrature residual.
-	scale := math.Abs(CasimirEnergyPerArea(b)*face) * nPillar
+	scale := math.Abs(roundCasimirEnergy(b, radius, length)) * nPillar
 	if math.Abs(work) < 1e-9*scale {
 		work = 0
 	}
@@ -299,16 +298,21 @@ func reportSpectrum(a, ratio float64, forced bool) {
 	fmt.Println("  atoll assumption: the plates are stimulated by u_out, the pillars by u_in.")
 }
 
-func reportTunnel(b, sigma, k, nu, gammaOne, nPillar, gammaChip, patches float64) {
-	smooth := 2 * tunnelRate(nu, k, b) * patches
-	fmt.Printf("Tunneling  barrier b = %s   κ = %s /nm   attempt ν = φ/h = %s Hz\n",
+func reportTunnel(b, sigma, k, nu, gammaOne, nPillar, gammaChip, radius, length float64) {
+	smooth := 2 * roundTunnelRate(nu, k, b, radius, length, 0)
+	flat := roughTunnel(nu, k, b, sigma)
+	width := 0.0
+	if flat > 0 {
+		width = gammaOne / 2 * (4 * radius * radius) / (flat * length)
+	}
+	fmt.Printf("Tunneling  closest gap b = %s   κ = %s /nm   attempt ν = φ/h = %s Hz\n",
 		metres(b), sci(k*1e-9), sci(nu))
 	fmt.Printf("  plate roughness           %s rms\n", metres(sigma))
 	fmt.Printf("  pillars in the row        %s\n", sci(nPillar))
-	fmt.Printf("  patches on the covered face %s   per plate\n", sci(patches))
-	fmt.Printf("  flat-plate rate per pillar %s /s   (both plates)\n", sci(smooth))
-	fmt.Printf("  rough-plate rate per pillar %s /s\n", sci(gammaOne))
-	fmt.Printf("  rough-plate row current   %s   (one way, before the load)\n", amps(e*gammaChip))
+	fmt.Printf("  effective tunnel width    %s   per plate\n", metres(width))
+	fmt.Printf("  smooth round rate per pillar %s /s   (both plates)\n", sci(smooth))
+	fmt.Printf("  rough round rate per pillar %s /s\n", sci(gammaOne))
+	fmt.Printf("  rough round row current   %s   (one way, before the load)\n", amps(e*gammaChip))
 	fmt.Printf("  gaps below %s are left out of the average\n", metres(contactGap))
 }
 
@@ -424,7 +428,7 @@ func printChain(c Chain) {
 
 // reportSpec scales the published 1.5 V, 25 µA MicroSparc point against
 // the cavity energy and against detailed balance.
-func reportSpec(area, gap, T, nPillar, nu, k, gammaChip, patches float64) {
+func reportSpec(area, gap, T, nPillar, nu, k, radius, length, gammaChip float64) {
 	const (
 		vSpec = 1.5
 		iSpec = 25e-6
@@ -437,12 +441,9 @@ func reportSpec(area, gap, T, nPillar, nu, k, gammaChip, patches float64) {
 	fmt.Println("  The plates are fixed, so that energy is not delivered. It is the work")
 	fmt.Println("  the force would do once, if the plates were allowed to close from infinity.")
 
-	// One-way tunneling (reverse rate neglected) at current iSpec needs
-	// e · N · 2 · ν · (covered patches) · exp(−2κb) = iSpec.
-	pref := nPillar * 2 * nu * patches
-	if pref > 0 && iSpec < e*pref {
-		b := math.Log(e*pref/iSpec) / (2 * k)
-		fmt.Printf("  barrier for 25 µA one-way    %s   (with this face and pitch)\n", metres(b))
+	// One-way tunneling through the round profile at current iSpec.
+	if b := roundBarrier(nu, k, radius, length, nPillar, iSpec); b > 0 {
+		fmt.Printf("  closest gap for 25 µA one-way    %s   (round pillar, this pitch)\n", metres(b))
 	}
 
 	// A single junction at 300 K needs α = exp(eV/kT) to hold 1.5 V open circuit.
@@ -459,7 +460,7 @@ func reportSpec(area, gap, T, nPillar, nu, k, gammaChip, patches float64) {
 		if gammaChip == 0 {
 			fmt.Println("  The series current is one device's tunnel current, which is zero at this barrier.")
 		} else {
-			fmt.Printf("  The series current stays one device's rough-plate tunnel current, %s one way.\n", amps(e*gammaChip))
+			fmt.Printf("  The series current stays one device's rough round tunnel current, %s one way.\n", amps(e*gammaChip))
 		}
 	}
 }

@@ -92,12 +92,221 @@ func platePillarGap(gap, side float64) float64 {
 	return (gap - side) / 2
 }
 
-// pillarFace is the area of one pillar that faces one plate. The pillar
-// runs under the plate, parallel to it, from the left connector across
-// length. width is the pillar width along the row. The left end sticks
-// out of the sandwich and is the connector, so it is not part of this face.
-func pillarFace(length, width float64) float64 {
-	return length * width
+// roundGap is the vertical gap from a round pillar to one plate, at angle
+// theta from the nearest point. The pillar radius is R and the closest
+// gap is b, so the surface sits at b + R(1 − cos θ).
+func roundGap(b, radius, theta float64) float64 {
+	return b + radius*(1-math.Cos(theta))
+}
+
+// roundTunnelRate is the tunnel rate from one plate onto one round pillar.
+// The attempt ν = φ/h belongs to one square of side 2R. The rate is the
+// integral of that attempt over the round surface, using the local gap.
+// length is the covered run. The left end is outside the plates and is
+// not part of the integral.
+func roundTunnelRate(nu, kappa, b, radius, length, sigma float64) float64 {
+	if radius <= 0 || length <= 0 || b <= 0 {
+		return 0
+	}
+	const n = 181
+	dth := math.Pi / n
+	side := 2 * radius
+	scale := length * radius / (side * side)
+	var sum float64
+	for i := 0; i < n; i++ {
+		th := -math.Pi/2 + (float64(i)+0.5)*dth
+		sum += roughTunnel(nu, kappa, roundGap(b, radius, th), sigma)
+	}
+	return sum * dth * scale
+}
+
+// roundCapacitance is the capacitance of one round pillar to the two
+// plates tied together. The pillar is centered. This is the cylinder
+// between two grounded planes, not ε0 A/b.
+func roundCapacitance(b, radius, length float64) float64 {
+	if radius <= 0 || length <= 0 || b <= 0 {
+		return 0
+	}
+	return roundCapacitancePerLength(2*radius, 2*(radius+b)) * length
+}
+
+// roundCapacitancePerLength solves the 2D potential of a conducting
+// cylinder of the given diameter centered between grounded plates
+// separated by gap. The Green's function is the closed form for a line
+// charge between those plates.
+func roundCapacitancePerLength(diameter, gap float64) float64 {
+	const n = 64
+	r := diameter / 2
+	yC := gap / 2
+	dth := 2 * math.Pi / n
+	m := make([][]float64, n)
+	rhs := make([]float64, n)
+	for i := 0; i < n; i++ {
+		m[i] = make([]float64, n)
+		th := dth * float64(i)
+		xi := r * math.Cos(th)
+		yi := yC + r*math.Sin(th)
+		rhs[i] = 1
+		for j := 0; j < n; j++ {
+			ph := dth * float64(j)
+			xj := r * math.Cos(ph)
+			yj := yC + r*math.Sin(ph)
+			if i == j {
+				m[i][j] = arcSelfPotential(r, dth, yi, gap)
+			} else {
+				m[i][j] = plateLinePotential(xi, yi, xj, yj, gap)
+			}
+		}
+	}
+	q := linsolve(m, rhs)
+	if q == nil {
+		return 0
+	}
+	var sum float64
+	for _, qi := range q {
+		sum += qi
+	}
+	return sum
+}
+
+// plateLinePotential is the potential of a unit line charge at (x0, y0)
+// between grounded plates at y = 0 and y = g.
+func plateLinePotential(x, y, x0, y0, g float64) float64 {
+	u := math.Pi * (x - x0) / g
+	vp := math.Pi * (y + y0) / g
+	vm := math.Pi * (y - y0) / g
+	num := math.Sinh(u/2)*math.Sinh(u/2) + math.Sin(vp/2)*math.Sin(vp/2)
+	den := math.Sinh(u/2)*math.Sinh(u/2) + math.Sin(vm/2)*math.Sin(vm/2)
+	if num <= 0 || den <= 0 {
+		return 0
+	}
+	return math.Log(num/den) / (4 * math.Pi * eps0)
+}
+
+// arcSelfPotential is the potential at the midpoint of a uniformly
+// charged arc on the cylinder, including the plate images.
+func arcSelfPotential(radius, dTheta, y0, g float64) float64 {
+	alpha := dTheta / 2
+	const m = 240
+	db := alpha / m
+	var sum float64
+	for i := 0; i < m; i++ {
+		beta := (float64(i) + 0.5) * db
+		sum += math.Log(2 * radius * math.Sin(beta/2))
+	}
+	// (1/dTheta) ∫_{-α}^{α} ln(chord) dβ = (1/α) ∫_0^α ln(chord) dβ
+	avg := sum * db / alpha
+	free := -avg / (2 * math.Pi * eps0)
+	num := 1 - math.Cos(2*math.Pi*y0/g)
+	finite := math.Log(2*g*g*num/(math.Pi*math.Pi)) / (4 * math.Pi * eps0)
+	return free + finite
+}
+
+func linsolve(a [][]float64, b []float64) []float64 {
+	n := len(b)
+	m := make([][]float64, n)
+	for i := 0; i < n; i++ {
+		row := make([]float64, n+1)
+		copy(row, a[i])
+		row[n] = b[i]
+		m[i] = row
+	}
+	for col := 0; col < n; col++ {
+		piv := col
+		for r := col + 1; r < n; r++ {
+			if math.Abs(m[r][col]) > math.Abs(m[piv][col]) {
+				piv = r
+			}
+		}
+		m[col], m[piv] = m[piv], m[col]
+		p := m[col][col]
+		if p == 0 {
+			return nil
+		}
+		for c := col; c <= n; c++ {
+			m[col][c] /= p
+		}
+		for r := 0; r < n; r++ {
+			if r == col {
+				continue
+			}
+			f := m[r][col]
+			if f == 0 {
+				continue
+			}
+			for c := col; c <= n; c++ {
+				m[r][c] -= f * m[col][c]
+			}
+		}
+	}
+	x := make([]float64, n)
+	for i := 0; i < n; i++ {
+		x[i] = m[i][n]
+	}
+	return x
+}
+
+// roundBarrier is the closest gap at which the smooth round pillars carry
+// one-way current iSpec. It returns 0 when no gap in (0, radius) does.
+func roundBarrier(nu, kappa, radius, length, nPillar, iSpec float64) float64 {
+	current := func(b float64) float64 {
+		return e * nPillar * 2 * roundTunnelRate(nu, kappa, b, radius, length, 0)
+	}
+	lo := 1e-12
+	hi := radius
+	if current(lo) < iSpec {
+		return 0
+	}
+	for i := 0; i < 60; i++ {
+		mid := 0.5 * (lo + hi)
+		if current(mid) > iSpec {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return 0.5 * (lo + hi)
+}
+
+// roundCasimirForce is the force on one round pillar displaced by x from
+// the center, toward one plate. The energy is the plate integral over the
+// round gap, not over a flat face. Positive x pulls the pillar that way.
+func roundCasimirForce(b, radius, length, x float64) float64 {
+	if radius <= 0 || length <= 0 || math.Abs(x) >= b {
+		return 0
+	}
+	const n = 400
+	dx := 2 * radius / n
+	k := math.Pi * math.Pi * hbar * c / 720
+	var f float64
+	for i := 0; i < n; i++ {
+		xx := -radius + (float64(i)+0.5)*dx
+		s := roundGap(b, radius, math.Asin(xx/radius))
+		// roundGap uses θ from the nearest point. xx = R sin θ, θ = asin(xx/R),
+		// and 1−cos θ matches b + R − sqrt(R²−x²).
+		top := s - x
+		bot := s + x
+		f += 3 * k * (math.Pow(top, -4) - math.Pow(bot, -4))
+	}
+	return f * dx * length
+}
+
+// roundCasimirEnergy is the Casimir energy of one centered round pillar
+// against both plates, from the same round-gap integral.
+func roundCasimirEnergy(b, radius, length float64) float64 {
+	if radius <= 0 || length <= 0 || b <= 0 {
+		return 0
+	}
+	const n = 400
+	dx := 2 * radius / n
+	k := math.Pi * math.Pi * hbar * c / 720
+	var e float64
+	for i := 0; i < n; i++ {
+		xx := -radius + (float64(i)+0.5)*dx
+		s := b + radius - math.Sqrt(radius*radius-xx*xx)
+		e += -k / (s * s * s)
+	}
+	return 2 * e * dx * length
 }
 
 // vacuumField is one species in the quantum vacuum.
@@ -188,29 +397,21 @@ func vibrateFactor(kappa, amp float64) float64 {
 	return besselI0(2 * kappa * amp)
 }
 
-// casimirForce is the static force on one pillar displaced by x from the
-// center, under the proximity approximation. Positive x is toward one
-// plate. The force pulls the pillar toward the nearer plate.
-func casimirForce(b0, x, face float64) float64 {
-	k := math.Pi * math.Pi * hbar * c / 720
-	return face * 3 * k * (math.Pow(b0-x, -4) - math.Pow(b0+x, -4))
-}
-
-// casimirCycleWork is the work done by that static force over one imposed
-// oscillation x = A cos θ. The force is conservative, so the closed cycle
-// does no work.
-func casimirCycleWork(b0, amp, face float64) float64 {
-	if amp <= 0 || amp >= b0 {
+// casimirCycleWork is the work done by the round-pillar Casimir force over
+// one imposed oscillation x = A cos θ. The force is conservative, so the
+// closed cycle does no work.
+func casimirCycleWork(b, radius, length, amp float64) float64 {
+	if amp <= 0 || amp >= b {
 		return 0
 	}
-	const n = 1440
+	const n = 360
 	dth := 2 * math.Pi / n
 	var w float64
 	for i := 0; i < n; i++ {
 		th := dth * (float64(i) + 0.5)
 		x := amp * math.Cos(th)
 		dx := -amp * math.Sin(th) * dth
-		w += casimirForce(b0, x, face) * dx
+		w += roundCasimirForce(b, radius, length, x) * dx
 	}
 	return w
 }

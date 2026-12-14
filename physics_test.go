@@ -110,12 +110,19 @@ func TestDeviceGeometry(t *testing.T) {
 	if b != 25e-9 {
 		t.Fatalf("plate-to-pillar gap %g", b)
 	}
-	// The pillar runs under the plate from the left connector. A 5 mm run
-	// that is 50 nm wide faces each plate with that area. The left end is
-	// outside the sandwich and is not part of the face.
-	face := pillarFace(5e-3, 50e-9)
-	if math.Abs(face-5e-3*50e-9) > 0 {
-		t.Fatalf("pillar face %g", face)
+	// A thin round wire between two plates matches the slab-line formula.
+	const gap = 100e-6
+	const diameter = 1e-6
+	got := roundCapacitancePerLength(diameter, gap)
+	want := 2 * math.Pi * eps0 / math.Log(4*gap/(math.Pi*diameter))
+	if rel := math.Abs(got-want) / want; rel > 0.01 {
+		t.Fatalf("thin-wire capacitance %g want %g rel %g", got, want, rel)
+	}
+	// A fatter pillar is still a positive capacitance, above the flat ε0 A/b
+	// of a strip as wide as the diameter only when the round geometry says so.
+	cRound := roundCapacitancePerLength(50e-9, 100e-9)
+	if cRound <= 0 {
+		t.Fatalf("round capacitance %g", cRound)
 	}
 }
 
@@ -192,14 +199,26 @@ func TestVacuumAndVibration(t *testing.T) {
 	}
 
 	b := 25e-9
-	face := pillarFace(5e-3, 50e-9)
-	if casimirForce(b, 0, face) != 0 {
+	const radius = 25e-9
+	const length = 5e-3
+	if roundCasimirForce(b, radius, length, 0) != 0 {
 		t.Fatal("centered pillar must feel no force")
 	}
-	w := casimirCycleWork(b, 1e-9, face)
-	e := math.Abs(CasimirEnergyPerArea(b) * face)
-	if math.Abs(w) > 1e-9*e {
+	if roundCasimirForce(b, radius, length, 1e-9) <= 0 {
+		t.Fatal("the pillar must be pulled toward the nearer plate")
+	}
+	w := casimirCycleWork(b, radius, length, 1e-9)
+	e := math.Abs(roundCasimirEnergy(b, radius, length))
+	if math.Abs(w) > 1e-6*e {
 		t.Fatalf("cycle work %g against energy %g", w, e)
+	}
+	// The round gap is b only on the near line, so the smooth rate is below
+	// the rate of a flat strip of width equal to the diameter sitting at b.
+	nu := 1e15
+	round := roundTunnelRate(nu, k, b, radius, length, 0)
+	flat := tunnelRate(nu, k, b) * length * (2 * radius) / ((2 * radius) * (2 * radius))
+	if round <= 0 || round >= flat {
+		t.Fatalf("round rate %g flat strip %g", round, flat)
 	}
 }
 

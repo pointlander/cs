@@ -535,17 +535,25 @@ func lnOneMinusExp(x float64) float64 {
 	return math.Log(1 - math.Exp(x))
 }
 
-// spectralRatio is u_out/u_in under a hard plasma cutoff.
-// The Casimir piece is the renormalized deficit, so the ratio is barely
-// above 1 at a 100 nm gap. It is the atoll argument turned into a number,
-// not a transport coefficient derived from QED.
-func spectralRatio(a, omegaC float64) float64 {
-	uOut := bareEnergyDensity(omegaC)
-	uIn := uOut + CasimirEnergyDensity(a)
-	if uIn <= 0 {
+// defaultAlpha is the default rate ratio at plate separation a and plasma
+// cutoff ω. It is u_out/u_in with
+//
+//	u_out = ℏ ω⁴ / (8 π² c³)
+//	u_in  = u_out − π² ℏ c / (720 a⁴)
+//
+// which simplifies to
+//
+//	α = 1 / (1 − π⁴ c⁴ / (90 a⁴ ω⁴))
+//
+// The Casimir piece is the renormalized deficit, so α is barely above 1
+// at a 100 nm gap. This is the atoll argument turned into a number, not a
+// transport coefficient derived from QED.
+func defaultAlpha(a, omega float64) float64 {
+	r := math.Pow(math.Pi*c/(a*omega), 4) / 90
+	if r >= 1 {
 		return math.Inf(1)
 	}
-	return uOut / uIn
+	return 1 / (1 - r)
 }
 
 // Junction is one wall-to-pillar tunnel barrier.

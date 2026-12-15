@@ -98,6 +98,21 @@ func TestKappaScale(t *testing.T) {
 	}
 }
 
+func TestDefaultAlpha(t *testing.T) {
+	const a = 100e-9
+	got := defaultAlpha(a, omegaPAu)
+	uOut := bareEnergyDensity(omegaPAu)
+	uIn := uOut + CasimirEnergyDensity(a)
+	want := uOut / uIn
+	if rel := math.Abs(got-want) / want; rel > 1e-12 {
+		t.Fatalf("default α %g density ratio %g rel %g", got, want, rel)
+	}
+	// ℏ ω⁴/(8 π² c³) over ℏ ω⁴/(8 π² c³) − π² ℏ c/(720 a⁴) is about 1.002.
+	if got < 1.002 || got > 1.003 {
+		t.Fatalf("default α %g", got)
+	}
+}
+
 func TestDeviceGeometry(t *testing.T) {
 	// A 5 mm chip with a 200 nm pitch is one row of 25 000 pillars,
 	// not a lattice of (5 mm / 200 nm)².

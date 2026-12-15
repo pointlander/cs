@@ -43,7 +43,7 @@ func main() {
 	side := flag.Float64("side", 50e-9, "pillar diameter")
 	pitch := flag.Float64("pitch", 200e-9, "pillar pitch along the row")
 	chip := flag.Float64("chip", 5e-3, "chip side length")
-	alpha := flag.Float64("alpha", 0, "rate ratio α; 0 derives it from the vacuum spectrum")
+	alpha := flag.Float64("alpha", 0, "rate ratio α; 0 uses 1/(1−π⁴ c⁴/(90 a⁴ ω⁴))")
 	roughness := flag.Float64("roughness", 10e-9, "rms roughness of the walls; 0 is a flat wall")
 	amp := flag.Float64("amp", 1e-9, "pillar vibration amplitude")
 	duration := flag.Float64("time", 0, "transient length in seconds; 0 picks a few RC times")
@@ -86,7 +86,7 @@ func main() {
 	cOne := roundCapacitance(b, radius, *chip)
 	cChip := nPillar * cOne
 
-	ratio := spectralRatio(*gap, omegaPAu)
+	ratio := defaultAlpha(*gap, omegaPAu)
 	if *alpha > 0 {
 		ratio = *alpha
 	}
@@ -452,7 +452,7 @@ func reportSpec(area, gap, T, nPillar, nu, k, radius, length, gammaChip float64)
 
 	// Walls of one device tied to the pillars of the next. Voltage adds,
 	// and the series current stays the current of one device.
-	aSpec := spectralRatio(gap, omegaPAu)
+	aSpec := defaultAlpha(gap, omegaPAu)
 	vCell := (kB * T / e) * math.Log(aSpec)
 	if vCell > 0 {
 		nSeries := vSpec / vCell
